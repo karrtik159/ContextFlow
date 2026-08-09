@@ -84,6 +84,8 @@ async def _run(**overrides):
 async def test_successful_synthesis_routes_to_crewai(patched):
     outcome = await _run()
     assert outcome.routed_to == "crewai"
+    assert outcome.outcome == "answered"
+    assert outcome.reason == "grounded_answer"
     assert outcome.grounded is True
 
 
@@ -95,6 +97,8 @@ async def test_synthesis_failure_degrades_to_direct_fallback(patched):
 
     assert outcome.routed_to == "direct_fallback"
     assert outcome.answer == "fallback answer"
+    assert outcome.outcome == "degraded"
+    assert outcome.reason == "synthesis_failed"
     assert outcome.grounded is False
     assert calls["direct_chat"] == 1
 
@@ -118,6 +122,8 @@ async def test_empty_retrieval_gives_the_honest_no_context_answer(patched):
     outcome = await _run()
 
     assert outcome.answer == NO_CONTEXT_ANSWER
+    assert outcome.outcome == "abstained"
+    assert outcome.reason == "no_context"
     assert outcome.grounded is False
     assert outcome.llm_calls == 0, "the empty path must not spend an LLM call"
     assert calls["synthesize"] == 0

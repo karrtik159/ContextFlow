@@ -83,7 +83,11 @@ Rules:
     @function_tool()
     async def search_knowledge(self, context: RunContext, query: str) -> str:
         """Search the backend RAG service for a grounded answer to the user's question."""
-        return await search_knowledge_base(query=query, user_id=get_session_user_id(self.session))
+        return await search_knowledge_base(
+            query=query,
+            user_id=get_session_user_id(self.session),
+            session_id=get_chat_session_id(self.session),
+        )
 
     @function_tool()
     async def transfer_to_router(self, context: RunContext):

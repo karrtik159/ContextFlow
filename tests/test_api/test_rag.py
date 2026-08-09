@@ -9,6 +9,8 @@ The test mocks the SupportCrew, intent classifier, and embedding service
 to isolate the HTTP transport + routing logic.
 """
 
+from decimal import Decimal
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -54,6 +56,22 @@ class _FakeSupportCrew:
 
 async def _auth_user():
     return {"id": "user-123", "username": "user-123"}
+
+
+@pytest.fixture(autouse=True)
+def _disable_conversation_persistence(monkeypatch):
+    """Keep HTTP routing tests independent of the PostgreSQL background worker."""
+
+    async def fake_persist_conversation(**kwargs):
+        return None
+
+    async def fake_corpus_epoch(*args, **kwargs):
+        return 0
+
+    monkeypatch.setattr(
+        "app.services.conversation_records.persist_conversation", fake_persist_conversation
+    )
+    monkeypatch.setattr("app.services.corpus.get_corpus_epoch_safe", fake_corpus_epoch)
 
 
 # ── Phase 2 helpers ──────────────────────────────────────────
@@ -141,6 +159,10 @@ async def test_rag_query_crewai_path(monkeypatch):
     assert data["query"] == "How does the worker reach the backend?"
     assert data["user_id"] == "user-123"
     assert data["routed_to"] == "crewai"
+    assert data["outcome"] == "answered"
+    assert data["reason"] == "citation_unverified"
+    assert data["grounded"] is False
+    assert data["run_id"]
     # The crew must be bound to the authenticated identity, not a sentinel.
     assert _FakeSupportCrew.last_user_id == "user-123"
 
@@ -180,6 +202,10 @@ async def test_rag_query_direct_path(monkeypatch):
     data = response.json()
     assert data["answer"] == "Hey there!"
     assert data["routed_to"] == "direct"
+    assert data["outcome"] == "answered"
+    assert data["reason"] == "chat"
+    assert data["grounded"] is False
+    assert data["run_id"]
 
 
 @pytest.mark.asyncio
@@ -404,3 +430,42 @@ async def test_rag_query_returns_citations_and_trace_id(monkeypatch):
     assert citation["label"] == "[1]"
     assert citation["source"] == "vector"
     assert citation["chunk_id"]
+
+
+@pytest.mark.asyncio
+async def test_rag_usage_returns_persisted_token_and_cost_totals(monkeypatch):
+    from app.services.conversation_records import UsageSummary
+
+    app.dependency_overrides[get_optional_user] = _auth_user
+
+    async def fake_usage_summary(**kwargs):
+        assert kwargs == {"user_id": "user-123", "session_id": None}
+        return UsageSummary(
+            conversation_count=2,
+            model_requests=4,
+            input_tokens=120,
+            output_tokens=40,
+            total_tokens=160,
+            estimated_cost_usd=Decimal("0.000114"),
+            unpriced_requests=1,
+        )
+
+    monkeypatch.setattr("app.services.conversation_records.get_usage_summary", fake_usage_summary)
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/v1/rag/usage")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "conversation_count": 2,
+        "model_requests": 4,
+        "input_tokens": 120,
+        "output_tokens": 40,
+        "total_tokens": 160,
+        "estimated_cost_usd": 0.000114,
+        "unpriced_requests": 1,
+    }

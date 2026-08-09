@@ -11,6 +11,7 @@ Usage:
 """
 
 import os
+from decimal import Decimal
 from enum import Enum
 
 from pydantic import SecretStr, computed_field, field_validator
@@ -361,6 +362,20 @@ class ObservabilitySettings(BaseSettings):
     LANGSMITH_PROJECT: str = "contextflow_dev"
 
 
+class UsageSettings(BaseSettings):
+    # Usage events are persisted for each RAG conversation. Prices are estimates:
+    # provider invoices, batch discounts, and custom OpenAI-compatible endpoints
+    # remain the source of truth.
+    USAGE_TRACKING_ENABLED: bool = True
+    USAGE_OPENAI_MODEL_PRICES: dict[str, dict[str, Decimal]] = {
+        "gpt-4.1-mini": {
+            "input": Decimal("0.40"),
+            "cached_input": Decimal("0.10"),
+            "output": Decimal("1.60"),
+        }
+    }
+
+
 # NOTE: LoggerSettings (LOG_LEVEL, LOG_FORMAT_JSON) is removed — logging was
 # never configured from it. Reintroduce alongside an actual dictConfig (Phase 6).
 
@@ -385,6 +400,7 @@ class Settings(
     SynthesisSettings,
     SemanticCacheSettings,
     ObservabilitySettings,
+    UsageSettings,
 ):
     model_config = SettingsConfigDict(
         env_file=os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".env"),

@@ -272,6 +272,13 @@ def embed_text(text: str) -> list[float]:
 
     client = _get_openai_embedding_client()
     response = client.embeddings.create(**_build_embedding_kwargs(text))
+    from app.services.usage import record_embedding_usage
+
+    record_embedding_usage(
+        provider=settings.EMBEDDING_PROVIDER,
+        model=settings.EMBEDDING_MODEL,
+        response=response,
+    )
     return _validate_embedding_dimensions(response.data[0].embedding)
 
 
@@ -289,6 +296,13 @@ async def embed_text_async(text: str) -> list[float]:
 
     client = _get_async_openai_embedding_client()
     response = await client.embeddings.create(**_build_embedding_kwargs(text))
+    from app.services.usage import record_embedding_usage
+
+    record_embedding_usage(
+        provider=settings.EMBEDDING_PROVIDER,
+        model=settings.EMBEDDING_MODEL,
+        response=response,
+    )
     return _validate_embedding_dimensions(response.data[0].embedding)
 
 

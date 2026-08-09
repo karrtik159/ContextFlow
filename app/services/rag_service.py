@@ -54,6 +54,8 @@ class RagOutcome:
 
     answer: str
     routed_to: str
+    outcome: str = "answered"
+    reason: str = "grounded_answer"
     trace: RetrievalTrace | None = None
     grounded: bool = False
     cacheable: bool = False
@@ -108,13 +110,12 @@ async def answer_knowledge_query(
     if not trace.has_context:
         # The honest empty path. Answering anyway from a general-purpose model
         # is what makes a RAG system confidently wrong.
-        logger.info(
-            "No context cleared the relevance floor — user=%s query='%s'",
-            user_id, original_query[:80],
-        )
+        logger.info("RAG outcome=abstained reason=no_context user=%s", user_id)
         return RagOutcome(
             answer=NO_CONTEXT_ANSWER,
             routed_to="crewai",
+            outcome="abstained",
+            reason="no_context",
             trace=trace,
             grounded=False,
             llm_calls=0,
@@ -155,6 +156,8 @@ async def answer_knowledge_query(
         return RagOutcome(
             answer=fallback,
             routed_to="direct_fallback",
+            outcome="degraded",
+            reason="synthesis_failed",
             trace=trace,
             grounded=False,
             llm_calls=2,
@@ -167,6 +170,8 @@ async def answer_knowledge_query(
         return RagOutcome(
             answer=fallback,
             routed_to="direct_fallback",
+            outcome="degraded",
+            reason="synthesis_too_short",
             trace=trace,
             grounded=False,
             llm_calls=2,
@@ -201,6 +206,8 @@ async def answer_knowledge_query(
         return RagOutcome(
             answer=fallback,
             routed_to="direct_fallback",
+            outcome="degraded",
+            reason="citation_repair_empty",
             trace=trace,
             grounded=False,
             llm_calls=2,
@@ -209,6 +216,8 @@ async def answer_knowledge_query(
     outcome = RagOutcome(
         answer=answer,
         routed_to="crewai",
+        outcome="answered",
+        reason="grounded_answer" if check.grounded else "citation_unverified",
         trace=trace,
         grounded=check.grounded,
         llm_calls=1,
@@ -229,12 +238,18 @@ async def _synthesize(*, user_id: str, query: str, context: str) -> str:
     def _kickoff():
         # user_id remains a constructor argument, never a kickoff input —
         # unchanged from the tenant-scoping fix in 3560bf9.
-        return (
-            SupportCrew(user_id=user_id)
-            .crew()
-            .kickoff(inputs={"query": query, "context": context})
-        )
+        crew = SupportCrew(user_id=user_id).crew()
+        result = crew.kickoff(inputs={"query": query, "context": context})
+        return str(result), getattr(crew, "usage_metrics", None) or getattr(crew, "token_usage", None)
 
     # Crew.kickoff() is blocking; it must not run on the event loop.
-    result = await asyncio.to_thread(_kickoff)
-    return str(result)
+    result, usage = await asyncio.to_thread(_kickoff)
+    from app.services.usage import record_usage
+
+    record_usage(
+        operation="synthesis",
+        provider=settings.LLM_PROVIDER,
+        model=settings.LLM_MODEL,
+        usage=usage,
+    )
+    return result

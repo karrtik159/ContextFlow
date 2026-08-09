@@ -158,6 +158,14 @@ async def _complete(prompt: str, *, max_tokens: int) -> str:
         max_tokens=max_tokens,
         temperature=0.0,
     )
+    from app.services.usage import record_response_usage
+
+    record_response_usage(
+        operation="query_rewrite",
+        provider=settings.LLM_PROVIDER,
+        model=_get_model_name(),
+        response=response,
+    )
     return (response.choices[0].message.content or "").strip()
 
 
