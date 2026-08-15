@@ -1,19 +1,25 @@
-# 🎙️ ContextFlow: Real-Time Voice & Deep Memory AI
+# 🎙️ ContextFlow: Hybrid Graph + Vector RAG for Voice-Enabled AI
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.135%2B-green.svg)
 
-An advanced, high-performance open-source ContextFlow featuring **real-time voice interaction** and **deep memory capabilities**. By leveraging a cutting-edge **Hybrid Graph-Vector RAG (Retrieval-Augmented Generation)** architecture, this project combines the structured relationship-tracking of knowledge graphs with the high-speed semantic retrieval of vector databases to deliver unparalleled contextual awareness and ultra-low latency conversational AI.
+ContextFlow is a developer-first AI stack for conversational applications that require both fast semantic recall and structured, explainable memory.
 
-## 🚀 Key Features
+It is built around a hybrid retrieval architecture:
+- **Vector embeddings** in PostgreSQL/pgvector for semantic similarity and fast context search.
+- **Knowledge graph relationships** in Neo4j for multi-hop reasoning, entity linking, and relationship-aware retrieval.
+- **Long-term memory** in Mem0 for persistent user profile extraction and preference continuity.
+- **Live voice transport** in a separate LiveKit worker so audio, model orchestration, and memory reasoning remain decoupled.
 
-- **Hybrid Graph-Vector RAG 🧠** — Combines PostgreSQL (`pgvector`) for rapid semantic retrieval with Neo4j for traceable, multi-hop reasoning via Reciprocal Rank Fusion (RRF).
-- **Deep Personalization & Memory 🗂️** — Mem0 maintains an evolving long-term memory profile per user, automatically extracting entities and preferences from conversations.
-- **Multi-Agent Orchestration 🤖** — CrewAI powers modular, role-based AI crews (Support Crew for RAG, Memory Crew for graph updates) decoupled from the voice transport layer.
-- **Real-Time Voice & Turn Detection 🔊** — LiveKit handles sub-millisecond WebRTC voice streaming, native turn-detection, and graceful barge-in interruption.
-- **High-Performance Async Backend ⚡** — FastAPI with async SQLAlchemy 2.0, FastCRUD for zero-boilerplate data access, and Pydantic V2 for strict schema validation.
-- **Evaluation & Traceability 📊** — LangSmith / OpenTelemetry for execution tracing, RAGAS for RAG quality evaluation (Faithfulness, Context Precision).
+This architecture is designed to keep the voice transport layer isolated from the knowledge retrieval layer, minimizing dependency conflicts and making the system easier to reason about.
+
+## 🚀 What This Project Solves
+
+- fast conversational search across users' message histories
+- grounded responses using both graph and vector retrieval
+- persistent memory and user-specific context
+- independent voice worker deployment with LiveKit
 
 ## 🏗️ Architecture & Technology Stack
 
@@ -64,44 +70,65 @@ Ensure you have the following installed before proceeding:
 - **Package Manager:** `uv` (`pip install uv`)
 
 ### 2. Environment Setup
-Before starting the application, you must configure the environment variables:
+Before starting the application, configure the runtime values in `.env`:
+
 ```bash
-# Copy the example environment file
 cp .env.example .env
 ```
-> **Note:** Open the newly created `.env` file and populate it with your specific API keys (OpenAI, LiveKit) and database credentials.
+
+Then open `.env` and update the values for your environment:
+- `OPENAI_API_KEY` or provider-specific credentials
+- `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` if using voice
+- `RAG_SERVICE_TOKEN` for internal worker authentication
+- `POSTGRES_*`, `NEO4J_*`, and `REDIS_*` only if you are not using the Docker defaults
+
+> Tip: The Docker Compose services set container hostnames for the database services, so local Docker startup generally works without changing the host values in `.env`.
 
 ### 3. Running the Application
 You can start the project using one of the following methods:
 
 #### Method A: Full Stack with Docker Compose (Recommended)
-This method spins up the entire environment—including the FastAPI backend, Voice Worker, and all databases (PostgreSQL, Redis, Neo4j)—with hot-reloading enabled.
+This method starts the FastAPI backend, the LiveKit voice worker, and the supporting databases together.
 
 ```bash
-# Run the complete stack in the background
 docker compose --profile dev --profile voice-dev up -d --build
-
-# To view logs: docker compose logs -f
-# To stop the stack: docker compose down
 ```
 
-#### Method B: Local Setup (Manual via `uv`)
-If you prefer not to use Docker for the application services, you can run the backend and the voice worker separately using two terminals. Ensure your databases are already running locally.
+To follow logs:
 
-**Terminal 1: Start the FastAPI Backend**
 ```bash
-uv sync  # Installs the main dependencies
+docker compose logs -f
+```
+
+To stop the stack:
+
+```bash
+docker compose down
+```
+
+#### Method B: Local Setup without Docker
+If you already run PostgreSQL, Neo4j, and Redis locally, start the backend and the voice worker in separate terminals.
+
+**Terminal 1: Start the FastAPI backend**
+```bash
+uv sync
 uv run uvicorn app.main:app --reload
 ```
 
-**Terminal 2: Start the LiveKit Voice Worker**
+**Terminal 2: Start the LiveKit voice worker**
 ```bash
 cd agents/voice
-uv sync  # Creates an isolated environment for the Voice Agent
+uv sync
 uv run python src/agent.py dev
 ```
 
 #### Method C: Gradio Frontend Testing Harness
+The repository includes an optional Gradio test harness for rapid API exploration and retrieval debugging.
+
+```bash
+uv sync --extra demo
+uv run python demo/gradio_app.py
+```
 
 The repo includes an optional `demo` dependency group for a lightweight frontend testing surface with Gradio:
 

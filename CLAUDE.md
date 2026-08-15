@@ -126,6 +126,20 @@ Agent/task prompts live in per-crew YAML (`config/support_agents.yaml`, `config/
 
 `build_crewai_llm()` / `get_async_llm_client()` in `app/services/llm_provider.py` abstract three providers (`openai` | `google` | `openrouter`) behind the OpenAI-compatible API; each has provider-specific model-name prefixing rules (`gemini/`, `openrouter/`). Route all LLM access through these builders.
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in this repository's GitHub Issues. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The repository uses the canonical engineering-skill triage labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This is a single-context repository; domain docs live at the repository root. See `docs/agents/domain.md`.
+
 ## Skills
 
 `.agents/skills/` holds vendored third-party skills pinned by `skills-lock.json` (postgres, rag-implementation, crewai-multi-agent, livekit-agents, pydantic, fastapi-pro, …). Treat them as read-only reference material — edits are overwritten on re-sync.

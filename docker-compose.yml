@@ -5,8 +5,12 @@
 # Build fast:  DOCKER_BUILDKIT=1 docker compose build
 # Start all:   docker compose up -d
 # Dev mode:    docker compose --profile dev up -d
-# Voice agent: docker compose --profile voice up -d
-# Full stack:  docker compose --profile dev --profile voice up -d
+# Voice worker (dev): docker compose --profile voice-dev up -d
+# Full stack:  docker compose --profile dev --profile voice-dev up -d
+#
+# Note: The `app-dev` and `voice-worker-dev` services are the current
+# local-development entrypoints. The production-style `app` and `voice-worker`
+# service definitions remain available as commented templates.
 # ============================================================
 
 services:
