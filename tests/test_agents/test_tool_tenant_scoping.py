@@ -32,16 +32,18 @@ import uuid
 import pytest
 
 from agents.crews.tools.mem0_tool import MemoryStoreInput, MemoryStoreTool
+from app.services.harness.tools import HARNESS_TOOL_PAIRS
 
 # (schema, tool class) for every tenant-scoped LLM-facing tool that remains.
+# Harness tools are Pydantic-bound callables (not CrewAI BaseTool) but share
+# the same rule: user_id is a constructor field, never in args_schema.
 SCOPED_TOOLS = [
     (MemoryStoreInput, MemoryStoreTool),
+    *HARNESS_TOOL_PAIRS,
 ]
 
 
-@pytest.mark.parametrize(
-    "schema,tool_cls", SCOPED_TOOLS, ids=lambda v: getattr(v, "__name__", str(v))
-)
+@pytest.mark.parametrize("schema,tool_cls", SCOPED_TOOLS, ids=lambda v: getattr(v, "__name__", str(v)))
 def test_user_id_is_not_llm_addressable(schema, tool_cls):
     """The LLM-facing args schema must not expose user_id.
 
@@ -54,9 +56,7 @@ def test_user_id_is_not_llm_addressable(schema, tool_cls):
     )
 
 
-@pytest.mark.parametrize(
-    "schema,tool_cls", SCOPED_TOOLS, ids=lambda v: getattr(v, "__name__", str(v))
-)
+@pytest.mark.parametrize("schema,tool_cls", SCOPED_TOOLS, ids=lambda v: getattr(v, "__name__", str(v)))
 def test_user_id_is_a_required_constructor_field(schema, tool_cls):
     """Constructing a scoped tool without a user_id must fail loudly."""
     assert "user_id" in tool_cls.model_fields
@@ -79,20 +79,54 @@ def test_deleted_retrieval_tools_are_not_reintroduced():
     present = {f for f in os.listdir(module_dir) if f.endswith(".py")}
     for forbidden in {"vector_search_tool.py", "graph_search_tool.py"}:
         assert forbidden not in present, (
-            f"{forbidden} was deleted in Phase 2. Retrieval is deterministic and "
-            f"must not be reachable from an agent."
+            f"{forbidden} was deleted in Phase 2. Retrieval is deterministic and must not be reachable from an agent."
         )
 
 
 def test_synthesizer_holds_no_tools():
     """The synthesizer reads retrieved content, so it must hold no tools."""
-    source = inspect.getsource(
-        __import__("agents.crews.support_crew", fromlist=["SupportCrew"])
-    )
+    source = inspect.getsource(__import__("agents.crews.support_crew", fromlist=["SupportCrew"]))
     assert "tools=[]" in source, "answer_synthesizer must be constructed with no tools"
 
 
+def test_harness_tools_are_not_crewai_base_tools():
+    """Harness tools must not be attachable to an agent that reads Evidence."""
+    from crewai.tools import BaseTool
+
+    from app.services.harness.tools import HARNESS_TOOL_PAIRS
+
+    for _schema, tool_cls in HARNESS_TOOL_PAIRS:
+        assert not issubclass(tool_cls, BaseTool), (
+            f"{tool_cls.__name__} is a CrewAI BaseTool. Harness tools are "
+            "Pydantic callables so they cannot be hung on the synthesizer."
+        )
+
+
+def test_retrieve_evidence_requires_user_id():
+    from app.services.harness.tools import RetrieveEvidenceTool
+
+    with pytest.raises(Exception):
+        RetrieveEvidenceTool()
+
+
+@pytest.mark.asyncio
+async def test_retrieve_evidence_run_rejects_empty_user_id():
+    from app.services.harness.tools import RetrieveEvidenceTool
+
+    tool = RetrieveEvidenceTool(user_id="")
+    with pytest.raises(ValueError, match="user_id"):
+        await tool.run("anything")
+
+
+def test_harness_args_schemas_never_include_user_id():
+    from app.services.harness.tools import HARNESS_TOOL_PAIRS
+
+    for schema, _tool_cls in HARNESS_TOOL_PAIRS:
+        assert "user_id" not in schema.model_fields, f"{schema.__name__} exposes user_id to the LLM-facing schema"
+
+
 # ── Retrieval sources — scope is a required argument ────────
+
 
 def test_search_chunks_rejects_missing_user_id():
     from app.services.retrieval.sources import search_chunks
@@ -173,9 +207,7 @@ def test_chunk_query_filters_on_chunks_user_id_directly():
 
     source = inspect.getsource(sources.search_chunks)
     assert "Chunk.user_id == user_id" in source
-    assert "Document" not in source, (
-        "search_chunks must not reach documents for the tenant filter"
-    )
+    assert "Document" not in source, "search_chunks must not reach documents for the tenant filter"
 
 
 def test_sparse_query_filters_on_chunks_user_id_directly():
@@ -262,6 +294,7 @@ def test_sparse_arm_quotes_lexemes_before_reparsing():
 
 # ── Legacy service-level guards, still enforced ─────────────
 
+
 def test_graph_search_rejects_missing_user_id():
     from app.services.graph_search import find_related_entities
 
@@ -304,10 +337,8 @@ def test_support_crew_does_not_take_user_id_as_a_kickoff_input():
     from app.services import rag_service
 
     source = inspect.getsource(rag_service._synthesize)
-    assert 'SupportCrew(user_id=user_id)' in source
-    assert '"user_id"' not in source.split("kickoff")[-1], (
-        "user_id must not appear in kickoff inputs"
-    )
+    assert "SupportCrew(user_id=user_id)" in source
+    assert '"user_id"' not in source.split("kickoff")[-1], "user_id must not appear in kickoff inputs"
 
 
 def test_retrieval_sources_are_not_llm_tools():

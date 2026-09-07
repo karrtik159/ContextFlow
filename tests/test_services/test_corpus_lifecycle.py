@@ -83,6 +83,12 @@ async def test_list_documents_requires_user_id():
 
 
 @pytest.mark.asyncio
+async def test_get_document_requires_user_id():
+    with pytest.raises(ValueError, match="user_id"):
+        await store.get_document(_FakeDb(), user_id=None, document_id=DOC_ID)
+
+
+@pytest.mark.asyncio
 async def test_delete_document_requires_user_id():
     with pytest.raises(ValueError, match="user_id"):
         await store.delete_document(_FakeDb(), user_id=None, document_id=DOC_ID)

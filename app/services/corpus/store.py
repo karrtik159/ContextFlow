@@ -75,14 +75,14 @@ async def ingest_document(
 
     checksum = compute_checksum(text)
 
-    existing = await db.scalar(
-        select(Document).where(Document.user_id == user_id, Document.checksum == checksum)
-    )
+    existing = await db.scalar(select(Document).where(Document.user_id == user_id, Document.checksum == checksum))
     if existing is not None:
         chunk_count = len(await _existing_chunk_ids(db, existing.id, user_id))
         logger.info(
             "Document already ingested — user=%s checksum=%s document=%s",
-            user_id, checksum[:12], existing.id,
+            user_id,
+            checksum[:12],
+            existing.id,
         )
         return IngestResult(
             document_id=existing.id,
@@ -125,7 +125,10 @@ async def ingest_document(
         logger.warning(
             "Ingest hard-split %d/%d chunks mid-sentence — user=%s title=%r. "
             "The source likely contains very long unbroken text.",
-            hard_split, len(drafts), user_id, title,
+            hard_split,
+            len(drafts),
+            user_id,
+            title,
         )
 
     document = Document(
@@ -147,9 +150,7 @@ async def ingest_document(
     # One batched call, not one call per chunk.
     vectors = await embed_texts_async([d.embedding_input for d in drafts])
     if len(vectors) != len(drafts):
-        raise ValueError(
-            f"Embedding returned {len(vectors)} vectors for {len(drafts)} chunks."
-        )
+        raise ValueError(f"Embedding returned {len(vectors)} vectors for {len(drafts)} chunks.")
 
     db.add_all(
         [
@@ -176,7 +177,11 @@ async def ingest_document(
 
     logger.info(
         "Ingested document=%s user=%s chunks=%d tokens=%d hard_split=%d",
-        document.id, user_id, len(drafts), document.token_count, hard_split,
+        document.id,
+        user_id,
+        len(drafts),
+        document.token_count,
+        hard_split,
     )
 
     return IngestResult(
@@ -188,9 +193,7 @@ async def ingest_document(
     )
 
 
-async def list_documents(
-    db: AsyncSession, *, user_id: uuid.UUID
-) -> list[tuple[Document, int]]:
+async def list_documents(db: AsyncSession, *, user_id: uuid.UUID) -> list[tuple[Document, int]]:
     """This tenant's documents, newest first, each with its chunk count.
 
     The chunk count comes from an outer-join aggregate rather than
@@ -211,9 +214,17 @@ async def list_documents(
     return [(document, int(count)) for document, count in rows]
 
 
-async def delete_document(
-    db: AsyncSession, *, user_id: uuid.UUID, document_id: uuid.UUID
-) -> bool:
+async def get_document(db: AsyncSession, *, user_id: uuid.UUID, document_id: uuid.UUID) -> Document | None:
+    """One Document for this tenant, or None.
+
+    Another tenant's id and a nonexistent id are indistinguishable — fail
+    closed rather than confirming existence across the User boundary.
+    """
+    _require_user_id(user_id, "get_document")
+    return await db.scalar(select(Document).where(Document.id == document_id, Document.user_id == user_id))
+
+
+async def delete_document(db: AsyncSession, *, user_id: uuid.UUID, document_id: uuid.UUID) -> bool:
     """Delete one document and (via FK cascade) all of its chunks.
 
     Returns False when no document with this id exists FOR THIS TENANT —
@@ -223,9 +234,7 @@ async def delete_document(
     """
     _require_user_id(user_id, "delete_document")
 
-    document = await db.scalar(
-        select(Document).where(Document.id == document_id, Document.user_id == user_id)
-    )
+    document = await db.scalar(select(Document).where(Document.id == document_id, Document.user_id == user_id))
     if document is None:
         return False
 
@@ -261,9 +270,7 @@ async def replace_document(
     """
     _require_user_id(user_id, "replace_document")
 
-    document = await db.scalar(
-        select(Document).where(Document.id == document_id, Document.user_id == user_id)
-    )
+    document = await db.scalar(select(Document).where(Document.id == document_id, Document.user_id == user_id))
     if document is None:
         return None
 
@@ -282,29 +289,25 @@ async def replace_document(
     )
     logger.info(
         "Replaced document=%s with document=%s user=%s",
-        document_id, result.document_id, user_id,
+        document_id,
+        result.document_id,
+        user_id,
     )
     return result
 
 
 def _require_user_id(user_id: uuid.UUID | None, fn: str) -> uuid.UUID:
     if not user_id:
-        raise ValueError(
-            f"{fn} requires a user_id — an unscoped corpus operation would touch all tenants."
-        )
+        raise ValueError(f"{fn} requires a user_id — an unscoped corpus operation would touch all tenants.")
     return user_id
 
 
-async def _existing_chunk_ids(
-    db: AsyncSession, document_id: uuid.UUID, user_id: uuid.UUID
-) -> list[uuid.UUID]:
+async def _existing_chunk_ids(db: AsyncSession, document_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
     """Chunk ids for a document, scoped to its owner.
 
     The user_id predicate is redundant given document_id is already owned, and
     that is the point: the tenant filter is unconditional on every chunk query
     so it cannot be forgotten on the one that matters.
     """
-    result = await db.scalars(
-        select(Chunk.id).where(Chunk.document_id == document_id, Chunk.user_id == user_id)
-    )
+    result = await db.scalars(select(Chunk.id).where(Chunk.document_id == document_id, Chunk.user_id == user_id))
     return list(result)

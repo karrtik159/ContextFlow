@@ -7,7 +7,7 @@ decision points and could not be exercised without ASGI plus a live PostgreSQL.
 It is now a function call.
 
 `routed_to` values are the observability contract and must not drift:
-    cache | direct | crewai | direct_fallback
+    cache | direct | crewai | direct_fallback | harness
 """
 
 from __future__ import annotations
@@ -25,7 +25,11 @@ USER = str(uuid.uuid4())
 
 def _chunk(text="body", source="vector", rank=1) -> RetrievedChunk:
     return RetrievedChunk(
-        text=text, source=source, rank=rank, score=0.9, chunk_id=uuid.uuid4(),
+        text=text,
+        source=source,
+        rank=rank,
+        score=0.9,
+        chunk_id=uuid.uuid4(),
         citation_label=f"[{rank}]",
     )
 
@@ -81,6 +85,7 @@ async def _run(**overrides):
 
 # ── routed_to matrix ────────────────────────────────────────
 
+
 async def test_successful_synthesis_routes_to_crewai(patched):
     outcome = await _run()
     assert outcome.routed_to == "crewai"
@@ -115,7 +120,12 @@ async def test_implausibly_short_answer_degrades_to_direct_fallback(patched):
 
 async def test_empty_retrieval_gives_the_honest_no_context_answer(patched):
     """No context clearing the floor is a legitimate outcome, not an error, and
-    must not silently fall through to a general-knowledge answer."""
+    must not silently fall through to a general-knowledge answer.
+
+    With the harness enabled, empty Evidence enters retry-on-insufficient
+    (one extra retrieve, no LLM rewrite). Still abstain if the second pass
+    is empty; ``routed_to`` becomes ``harness`` because the loop ran.
+    """
     calls, state = patched
     state["trace"] = _trace(chunks=[])
 
@@ -128,9 +138,11 @@ async def test_empty_retrieval_gives_the_honest_no_context_answer(patched):
     assert outcome.llm_calls == 0, "the empty path must not spend an LLM call"
     assert calls["synthesize"] == 0
     assert calls["direct_chat"] == 0
+    assert outcome.routed_to == "harness"
 
 
 # ── The exit criterion: one LLM call ────────────────────────
+
 
 async def test_successful_knowledge_query_makes_exactly_one_llm_call(patched):
     """Phase 2's exit criterion. The previous ReAct loop cost 7-15."""
@@ -142,6 +154,7 @@ async def test_successful_knowledge_query_makes_exactly_one_llm_call(patched):
 
 
 # ── Context assembly ────────────────────────────────────────
+
 
 async def test_retrieved_text_is_fenced_and_labelled_untrusted(patched):
     """Retrieved content is data, not instructions (§5.4)."""
@@ -158,12 +171,11 @@ async def test_retrieved_text_is_fenced_and_labelled_untrusted(patched):
 
 # ── Caching gate ────────────────────────────────────────────
 
+
 def test_only_grounded_crewai_answers_are_cacheable():
     assert should_cache(RagOutcome(answer="a", routed_to="crewai", trace=_trace(), grounded=True))
     assert not should_cache(RagOutcome(answer="a", routed_to="crewai", trace=_trace(), grounded=False))
-    assert not should_cache(
-        RagOutcome(answer="a", routed_to="direct_fallback", trace=_trace(), grounded=True)
-    )
+    assert not should_cache(RagOutcome(answer="a", routed_to="direct_fallback", trace=_trace(), grounded=True))
     assert not should_cache(RagOutcome(answer="a", routed_to="crewai", trace=None, grounded=True))
 
 
@@ -173,8 +185,11 @@ def test_an_errored_arm_makes_the_answer_uncacheable():
     trace = _trace(
         stages=[
             StageRecord(
-                name="retrieve:vector", latency_ms=1, input_summary="q",
-                output_summary="0 results", metadata={"error": "Neo4jError: down"},
+                name="retrieve:vector",
+                latency_ms=1,
+                input_summary="q",
+                output_summary="0 results",
+                metadata={"error": "Neo4jError: down"},
             )
         ]
     )
@@ -182,9 +197,7 @@ def test_an_errored_arm_makes_the_answer_uncacheable():
 
 
 def test_empty_context_is_never_cacheable():
-    assert not should_cache(
-        RagOutcome(answer="a", routed_to="crewai", trace=_trace(chunks=[]), grounded=True)
-    )
+    assert not should_cache(RagOutcome(answer="a", routed_to="crewai", trace=_trace(chunks=[]), grounded=True))
 
 
 async def test_successful_outcome_is_marked_cacheable(patched):
@@ -200,6 +213,7 @@ async def test_fallback_outcome_is_not_cacheable(patched):
 
 
 # ── Misc ────────────────────────────────────────────────────
+
 
 def test_answer_hash_is_stable_and_content_addressed():
     a = RagOutcome(answer="same", routed_to="crewai")

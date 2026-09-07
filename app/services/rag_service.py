@@ -7,8 +7,12 @@ that tests assert on could not be exercised without ASGI plus a live
 PostgreSQL. Everything here is callable directly, so the routing matrix is a
 unit test.
 
-`routed_to` values are the observability contract and are preserved exactly:
-    cache | direct | crewai | direct_fallback
+`routed_to` values are the observability contract:
+    cache | direct | crewai | direct_fallback | harness
+
+`harness` is a deliberate invariant-7 addition: it is set only when the
+Adaptive Agent Harness loop ran. The simple Knowledge Query path still
+reports `crewai` (or `direct_fallback` on degradation).
 """
 
 from __future__ import annotations
@@ -85,45 +89,20 @@ def should_cache(outcome: RagOutcome) -> bool:
     return not any(s.metadata.get("error") for s in outcome.trace.stages)
 
 
-async def answer_knowledge_query(
-    db: AsyncSession,
+async def complete_knowledge_answer(
     *,
     user_id: str,
     original_query: str,
-    retrieval_query: str,
-    query_embedding: list[float],
+    trace: RetrievalTrace,
+    routed_to: str = "crewai",
+    prior_llm_calls: int = 0,
 ) -> RagOutcome:
-    """The knowledge path: deterministic retrieval, then ONE synthesis call.
+    """Synthesize, validate citations, degrade on failure. Shared by both paths.
 
-    Degrades to direct chat on synthesis failure — never a 500.
+    `routed_to` is the successful-synthesis route (`crewai` or `harness`).
+    Degradation still reports `direct_fallback`.
     """
     from app.services.llm_provider import direct_chat
-
-    trace = await run_retrieval(
-        db,
-        user_id=user_id,
-        original_query=original_query,
-        retrieval_query=retrieval_query,
-        query_embedding=query_embedding,
-    )
-
-    if not trace.has_context:
-        # The honest empty path. Answering anyway from a general-purpose model
-        # is what makes a RAG system confidently wrong.
-        logger.info("RAG outcome=abstained reason=no_context user=%s", user_id)
-        return RagOutcome(
-            answer=NO_CONTEXT_ANSWER,
-            routed_to="crewai",
-            outcome="abstained",
-            reason="no_context",
-            trace=trace,
-            grounded=False,
-            llm_calls=0,
-        )
-
-    # The synthesis port dispatches on SYNTHESIS_BACKEND; its default
-    # ("crewai") lands back on this module's _synthesize, so patching
-    # rag_service._synthesize keeps intercepting the call.
     from app.services.synthesis import synthesize
 
     context_block = build_context_block(trace.final_chunks)
@@ -137,7 +116,7 @@ async def answer_knowledge_query(
                 latency_ms=elapsed_ms,
                 input_summary=f"{len(trace.final_chunks)} context blocks",
                 output_summary=f"{len(answer)} chars",
-                metadata={"llm_calls": 1, "model": settings.LLM_MODEL},
+                metadata={"llm_calls": 1, "model": settings.LLM_MODEL, "routed_to": routed_to},
             )
         )
     except Exception as exc:
@@ -160,7 +139,7 @@ async def answer_knowledge_query(
             reason="synthesis_failed",
             trace=trace,
             grounded=False,
-            llm_calls=2,
+            llm_calls=prior_llm_calls + 2,
         )
 
     answer = (answer or "").strip()
@@ -174,7 +153,7 @@ async def answer_knowledge_query(
             reason="synthesis_too_short",
             trace=trace,
             grounded=False,
-            llm_calls=2,
+            llm_calls=prior_llm_calls + 2,
         )
 
     # ── Citation validation (Phase 4 exit criterion) ────────
@@ -185,8 +164,9 @@ async def answer_knowledge_query(
     check = validate_citations(answer, trace.final_chunks)
     if check.was_repaired:
         logger.warning(
-            "Answer cited %s which resolve to no supplied block — stripped, "
-            "marked ungrounded. user=%s", list(check.unresolvable), user_id,
+            "Answer cited %s which resolve to no supplied block — stripped, marked ungrounded. user=%s",
+            list(check.unresolvable),
+            user_id,
         )
     answer = check.answer
     trace.record(
@@ -210,20 +190,96 @@ async def answer_knowledge_query(
             reason="citation_repair_empty",
             trace=trace,
             grounded=False,
-            llm_calls=2,
+            llm_calls=prior_llm_calls + 2,
         )
 
     outcome = RagOutcome(
         answer=answer,
-        routed_to="crewai",
+        routed_to=routed_to,
         outcome="answered",
         reason="grounded_answer" if check.grounded else "citation_unverified",
         trace=trace,
         grounded=check.grounded,
-        llm_calls=1,
+        llm_calls=prior_llm_calls + 1,
     )
     outcome.cacheable = should_cache(outcome)
     return outcome
+
+
+async def answer_knowledge_query(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    original_query: str,
+    retrieval_query: str,
+    query_embedding: list[float],
+) -> RagOutcome:
+    """The knowledge path: deterministic retrieval, then ONE synthesis call.
+
+    When the Adaptive Agent Harness is enabled, a complexity / skill match
+    may take the budgeted loop (`routed_to="harness"`). Simple lookups still
+    run retrieve → fuse → synthesize. Degrades to direct chat on synthesis
+    failure — never a 500.
+    """
+    if settings.HARNESS_ENABLED:
+        from app.services.harness.loop import try_harness_before_retrieve
+
+        harnessed = await try_harness_before_retrieve(
+            db,
+            user_id=user_id,
+            original_query=original_query,
+            retrieval_query=retrieval_query,
+            query_embedding=query_embedding,
+            retrieve_fn=run_retrieval,
+        )
+        if harnessed is not None:
+            return harnessed
+
+    trace = await run_retrieval(
+        db,
+        user_id=user_id,
+        original_query=original_query,
+        retrieval_query=retrieval_query,
+        query_embedding=query_embedding,
+    )
+
+    if not trace.has_context:
+        if settings.HARNESS_ENABLED:
+            from app.services.harness.loop import run_harness
+
+            return await run_harness(
+                db,
+                user_id=user_id,
+                original_query=original_query,
+                retrieval_query=retrieval_query,
+                query_embedding=query_embedding,
+                skill_name="retry-on-insufficient",
+                retrieve_fn=run_retrieval,
+                initial_trace=trace,
+            )
+        # The honest empty path. Answering anyway from a general-purpose model
+        # is what makes a RAG system confidently wrong.
+        logger.info("RAG outcome=abstained reason=no_context user=%s", user_id)
+        return RagOutcome(
+            answer=NO_CONTEXT_ANSWER,
+            routed_to="crewai",
+            outcome="abstained",
+            reason="no_context",
+            trace=trace,
+            grounded=False,
+            llm_calls=0,
+        )
+
+    # The synthesis port dispatches on SYNTHESIS_BACKEND; its default
+    # ("crewai") lands back on this module's _synthesize, so patching
+    # rag_service._synthesize keeps intercepting the call.
+    return await complete_knowledge_answer(
+        user_id=user_id,
+        original_query=original_query,
+        trace=trace,
+        routed_to="crewai",
+        prior_llm_calls=0,
+    )
 
 
 async def _synthesize(*, user_id: str, query: str, context: str) -> str:

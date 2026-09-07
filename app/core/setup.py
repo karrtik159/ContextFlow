@@ -91,6 +91,10 @@ def lifespan_factory(
 
             init_local_embedding_model()
 
+            from app.services.harness.skills import load_skill_index
+
+            load_skill_index()
+
             yield
 
         finally:

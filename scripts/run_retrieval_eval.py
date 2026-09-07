@@ -17,6 +17,15 @@ column, so a local run wants its own database (see --help).
 The graph and memory arms are stubbed out: the golden set contains no graph
 edges or user memories, so leaving them live would only add latency and noise.
 Retrieval quality here is the dense corpus arm plus fusion plus thresholding.
+
+Harness measurement gate (documented, not executed by this script):
+    The Adaptive Agent Harness is *adaptive* — simple lookups keep the
+    retrieve → fuse → synthesize path. Do not widen triggers to "every
+    Knowledge Query" until this eval shows no recall@k / nDCG regression
+    on simple golden-set items, and a labelled multi-hop slice beats that
+    simple path. Do not flip SYNTHESIS_BACKEND=direct here; that remains
+    the Phase 9 RAGAS parity run against a *running* backend. MemoryCrew
+    stays on CrewAI. This script does not start the API or call RAGAS.
 """
 
 from __future__ import annotations

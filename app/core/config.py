@@ -337,6 +337,33 @@ class SynthesisSettings(BaseSettings):
         return v.lower().strip() if isinstance(v, str) else v
 
 
+# ── Adaptive Agent Harness ──────────────────────────────────
+class HarnessSettings(BaseSettings):
+    # Adaptive, not "harness for every Knowledge Query". When True, a
+    # complexity gate / skill match / empty-Evidence retry may enter the
+    # budgeted loop. Simple lookups still run retrieve → fuse → synthesize
+    # with one synthesis LLM call. Do not treat this as a measured
+    # default-on for all queries — golden-set recall@k / nDCG must not
+    # regress on simple lookups before widening triggers.
+    HARNESS_ENABLED: bool = True
+
+    # Hard caps. Exceeding either synthesizes (or abstains) with whatever
+    # Evidence exists — never unbounded ReAct. MAX_LLM_CALLS includes
+    # synthesis; the loop reserves one call for the tool-less synthesizer.
+    HARNESS_MAX_ROUNDS: int = 3
+    HARNESS_MAX_LLM_CALLS: int = 4
+
+    # Optional LLM fallback for the complexity gate. Off by default: the
+    # heuristic fails toward the simple path so unmarked lookups do not
+    # burn harness spend. Same shape as classify_intent (heuristic first).
+    HARNESS_COMPLEXITY_LLM: bool = False
+
+    @field_validator("HARNESS_MAX_ROUNDS", "HARNESS_MAX_LLM_CALLS", mode="before")
+    @classmethod
+    def _at_least_one(cls, v: int) -> int:
+        return max(1, int(v))
+
+
 # ── Semantic cache (Phase 7) ────────────────────────────────
 class SemanticCacheSettings(BaseSettings):
     # Upper bound on how long a cached answer may be served. The primary
@@ -398,6 +425,7 @@ class Settings(
     RAGServiceSettings,
     OpsSettings,
     SynthesisSettings,
+    HarnessSettings,
     SemanticCacheSettings,
     ObservabilitySettings,
     UsageSettings,
