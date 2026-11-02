@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_db
-from app.services.crud import user_crud
 
 # ── OAuth2 scheme — extracts Bearer token from Authorization header ──
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/login")
@@ -35,27 +34,18 @@ async def get_current_user(
     """
     Verify JWT (access type, not blacklisted), look up the user,
     and return their data as a dict.
-    Raises 401 if the token is invalid, blacklisted, or the user doesn't exist.
+    Raises 401 if the token is invalid, blacklisted, or the User doesn't exist
+    or is deactivated.
     """
-    from app.core.security import TokenType, verify_token
+    from app.core.security import TokenType, load_authorized_user, verify_token
 
     token_data = await verify_token(token, TokenType.ACCESS, db)
-    if token_data is None:
+    user = await load_authorized_user(db, token_data) if token_data else None
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid, expired, or revoked token",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # JWT sub claim stores the username
-    user = await user_crud.get(db, username=token_data.username_or_email)
-    if not user:
-        # Fallback: try by email (in case sub was set to email)
-        user = await user_crud.get(db, email=token_data.username_or_email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
         )
     return user
 
@@ -146,6 +136,8 @@ def resolve_rag_user_id(
     supplied_user_id = None if request_user_id in (None, "", "anonymous") else str(request_user_id)
 
     if is_service_request:
+        # Trusted caller: no User is loaded here, so holders of the service token
+        # can still act for a Deactivated User.
         return supplied_user_id or auth_user_id
 
     if auth_user_id:

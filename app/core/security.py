@@ -71,7 +71,23 @@ async def authenticate_user(
     if not verify_password(password, db_user["hashed_password"]):
         return False
 
+    # Checked after the password so the response reveals nothing to a guesser.
+    if not db_user["is_active"]:
+        return False
+
     return db_user
+
+
+async def load_authorized_user(db: AsyncSession, token_data: TokenData) -> dict[str, Any] | None:
+    """Load the User a verified token names, or None if they may not act.
+
+    The single rule for token-based access: `get_current_user` and /refresh both
+    call it, and each raises its own 401.
+    """
+    user = await user_crud.get(db, username=token_data.username_or_email)
+    if not user or not user["is_active"]:
+        return None
+    return user
 
 
 # ── Token Creation ───────────────────────────────────────────
