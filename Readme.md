@@ -4,7 +4,7 @@
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.135%2B-green.svg)
 
-ContextFlow is a developer-first AI stack for conversational applications that require both fast semantic recall and structured, explainable memory.
+ContextFlow is a developer-first AI stack for conversational applications that require both semantic recall and structured, explainable memory.
 
 It is built around a hybrid retrieval architecture:
 - **Vector embeddings** in PostgreSQL/pgvector for semantic similarity over Corpus Chunks and conversation Messages.
@@ -48,6 +48,9 @@ ContextFlow/
 │   │   └── pyproject.toml     # Isolated deps (livekit-agents, httpx)
 │   └── crews/                 # CrewAI Support + Memory crews
 ├── tests/                     # pytest (API, agents, eval)
+├── scripts/                   # Eval and maintenance CLIs
+├── demo/                      # Gradio test harness
+├── docker/                    # Postgres init (extensions)
 ├── alembic/                   # Database migrations
 ├── docker-compose.yml         # Dev stack (FastAPI, voice worker, Postgres, Neo4j; Redis leftover)
 └── pyproject.toml             # Backend dependencies
@@ -60,6 +63,38 @@ ContextFlow/
 1. **Voice worker (`agents/voice`)** — LiveKit Cloud, STT/TTS, turn detection. Python `>=3.11,<3.12`.
 2. **FastAPI backend** — retrieval pipeline, synthesis, Postgres + Neo4j. Python `>=3.11,<3.13`.
 3. **Integration** — worker calls `POST /api/v1/context/prefetch` (suggestive Message context) and `POST /api/v1/rag/query` (Knowledge Query) over HTTP with `X-RAG-Service-Token`.
+
+## Subdirectories & System Boundaries
+
+- **app**: [app/README.md](./app/README.md) - FastAPI backend package (`app.main:app`, health routes) and its subpackages:
+  - [api](./app/api/README.md) / [v1 routes](./app/api/v1/README.md) - `/api/v1` router and auth/scope dependencies (`resolve_rag_user_id`).
+  - [core](./app/core/README.md) - settings, async DB, security, app factory/lifespan, rate limit, metrics, telemetry.
+  - [services](./app/services/README.md) - RAG orchestration, grounding, embeddings, LLM provider, semantic cache; children [retrieval](./app/services/retrieval/README.md), [corpus](./app/services/corpus/README.md), [harness](./app/services/harness/README.md), [chunkers](./app/services/chunkers/README.md).
+  - [models](./app/models/README.md), [schemas](./app/schemas/README.md), [memory](./app/memory/README.md), [evals](./app/evals/README.md).
+- **agents**: [agents/README.md](./agents/README.md) - [crews](./agents/crews/README.md) (SupportCrew, MemoryCrew; [tools](./agents/crews/tools/README.md)), [harness](./agents/harness/README.md) (Skill files), [voice](./agents/voice/README.md) (standalone uv project; [src](./agents/voice/src/README.md)).
+- **alembic**: [alembic/README.md](./alembic/README.md) - async migration environment; [versions](./alembic/versions/README.md) lists the revision chain.
+- **scripts**: [scripts/README.md](./scripts/README.md) - eval and maintenance CLIs.
+- **demo**: [demo/README.md](./demo/README.md) - Gradio harness that talks to a running backend over HTTP.
+- **docker**: [docker/README.md](./docker/README.md) - [postgres](./docker/postgres/README.md) `init.sql` (extensions). `Dockerfile` and `docker-compose.yml` live at the repo root.
+- `tests/` and `docs/` have no contract files; `docs/adr/` holds the ADR for the adaptive agent harness.
+
+## Global Invariants
+
+- Every store the RAG path reads is User-owned; retrieval functions require `user_id` and raise `ValueError` without it. Tenant scope is a constructor argument for crews and tools, never a prompt or tool argument.
+- `agents/voice` never imports `app.*`; it reaches the backend only over HTTP with `X-RAG-Service-Token`.
+- Embedding width is `settings.EMBEDDING_DIMENSIONS` for `Message.embedding`, `Chunk.embedding` and the Neo4j `semantic_cache_index`.
+- Mem0 tables are not managed by Alembic.
+- `routed_to` values are part of the observability contract; see [app/services](./app/services/README.md) and [app/api/v1](./app/api/v1/README.md).
+
+## Global Side Effects
+
+- PostgreSQL (relational tables, pgvector), Neo4j (Knowledge Graph and Semantic Answer Cache), Mem0 storage.
+- Outbound calls to the configured LLM and embedding providers, LiveKit, and optionally LangSmith.
+
+## System Verification
+
+- Run: `uv run pytest` (backend)
+- Run: `cd agents/voice && uv run pytest` (voice worker, separate env)
 
 ## Getting Started
 

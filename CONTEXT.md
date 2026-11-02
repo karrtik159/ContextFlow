@@ -12,6 +12,10 @@ _Avoid_: account, customer, client
 A caller without an established User scope. An Anonymous caller may not request tenant-scoped knowledge or memory.
 _Avoid_: anonymous user, default user
 
+**Deactivated User**:
+A User who may no longer log in or use tokens. Their data is kept. Internal service callers are not stopped by deactivation.
+_Avoid_: disabled account, banned user
+
 **Chat Session**:
 A User-owned conversation that groups Messages and gives them a shared conversational history.
 _Avoid_: thread, conversation ID
@@ -65,7 +69,7 @@ A query answered without consulting User-scoped Evidence because it does not req
 _Avoid_: simple request, non-RAG request
 
 **Context Prefetch**:
-A low-latency attempt to supply likely conversational Evidence before a response is generated. Context Prefetch is suggestive context, not a Grounded Answer and not proof that a Knowledge Query has been resolved.
+An attempt to supply likely conversational Evidence before a response is generated. Context Prefetch is suggestive context, not a Grounded Answer and not proof that a Knowledge Query has been resolved.
 _Avoid_: warmup search, preload
 
 **Grounded Answer**:

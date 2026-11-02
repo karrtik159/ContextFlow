@@ -65,7 +65,7 @@ Ordered path:
 9. Failures / empty-looking synthesis degrade to Direct Chat → `routed_to="direct_fallback"`, `outcome="degraded"` (never a 500).
 10. `BackgroundTasks`: optional `populate_semantic_cache`, `persist_trace`, and MemoryCrew (substance-gated).
 
-Observability contract — preserve these `routed_to` values: `cache` | `direct` | `crewai` | `direct_fallback`. Response also carries `outcome`, `grounded`, `trace_id`, and `citations`.
+Observability contract — preserve these `routed_to` values: `cache` | `direct` | `crewai` | `direct_fallback` | `harness` (set only when the Adaptive Agent Harness loop ran). Response also carries `outcome`, `grounded`, `trace_id`, and `citations`.
 
 ## Auth scoping rules (`resolve_rag_user_id`)
 
@@ -73,6 +73,17 @@ Three caller classes, deliberately asymmetric:
 - **JWT user** — identity wins. A `user_id` in the body that disagrees with the token → 403.
 - **Internal service token** (`X-RAG-Service-Token`, compared with `hmac.compare_digest`) — may supply any `user_id`.
 - **Anonymous** — supplying a `user_id` → 403; **no `user_id` at all → 401**. `/rag/query` has no unscoped mode. Every store it reads is User-owned. Enforced by `test_rag_query_anonymous_is_rejected` (no crew, no classifier, no embedding call).
+
+The service-token path loads no User, so it can still act for a Deactivated User. That is the accepted limit of a trusted caller.
+
+## Token rules (`load_authorized_user`)
+
+`get_current_user` and `/refresh` share one check: the User must exist, be active, and match the token's `tv` claim. Keep every token-based path on it.
+
+- `users.token_version` revokes all of a User's tokens; the blacklist revokes one. A password change adds one to the version. A token with no `tv` claim counts as version 0.
+- Tokens carry `username`, so `username` must stay unchangeable: a freed name could otherwise inherit older tokens.
+- Deactivation has no API. Set `is_active = false` directly. To reactivate, set it back and add one to `token_version` in the same statement, or older tokens work again: `UPDATE users SET is_active = true, token_version = token_version + 1 WHERE id = '<user id>';`
+- Run `uv run alembic upgrade head` before deploying. `create_all` does not add columns to existing tables, and a missing `token_version` fails every login while `/health/ready` still passes.
 
 ## Embeddings are dimension-coupled
 
