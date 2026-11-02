@@ -1,9 +1,12 @@
 """User profile route tests: self-only changes guarded by the current password."""
 
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import get_current_user
 from app.core.db import get_db
@@ -51,7 +54,11 @@ def captured_update(monkeypatch):
             "updated_at": "2026-11-01T00:00:00Z",
         }
 
+    async def no_duplicate(db, **filters):
+        return False
+
     monkeypatch.setattr("app.api.v1.users.user_crud.update", fake_update)
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", no_duplicate)
     monkeypatch.setattr("app.api.v1.users.check_rate_limit", lambda key, *, limit: None)
     return captured
 
@@ -123,10 +130,127 @@ async def test_invalid_change_is_422_and_writes_nothing(signed_in, captured_upda
     assert captured_update == {}
 
 
+def _integrity_error(sqlstate):
+    return IntegrityError("UPDATE users", {}, SimpleNamespace(sqlstate=sqlstate))
+
+
+async def _register(body):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        return await client.post("/api/v1/user", json=body)
+
+
+NEW_USER = {"email": "new@example.com", "username": "new-user", "password": "a-long-password"}
+
+
+@pytest.mark.asyncio
+async def test_change_to_taken_email_is_409(signed_in, captured_update, monkeypatch):
+    async def taken(db, **filters):
+        return True
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", taken)
+
+    response = await _patch_me({"current_password": CURRENT_PASSWORD, "email": "taken@example.com"})
+
+    assert response.status_code == 409
+    assert captured_update == {}
+
+
+@pytest.mark.asyncio
+async def test_own_email_is_not_a_conflict(signed_in, captured_update, monkeypatch):
+    async def fail(db, **filters):
+        raise AssertionError("the User's own email needs no duplicate check")
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", fail)
+
+    response = await _patch_me({"current_password": CURRENT_PASSWORD, "email": signed_in["email"]})
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_duplicate_check_needs_the_right_password(signed_in, captured_update, monkeypatch):
+    async def fail(db, **filters):
+        raise AssertionError("emails must not be probed without the current password")
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", fail)
+
+    response = await _patch_me({"current_password": "wrong", "email": "taken@example.com"})
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_lost_race_on_email_is_409(signed_in, captured_update, monkeypatch):
+    async def lost_race(*a, **k):
+        raise _integrity_error("23505")
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.update", lost_race)
+
+    response = await _patch_me({"current_password": CURRENT_PASSWORD, "email": "taken@example.com"})
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_other_constraint_errors_are_not_reported_as_conflicts(signed_in, captured_update, monkeypatch):
+    async def not_null(*a, **k):
+        raise _integrity_error("23502")
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.update", not_null)
+
+    with pytest.raises(IntegrityError):
+        await _patch_me({"current_password": CURRENT_PASSWORD, "email": "new@example.com"})
+
+
+@pytest.mark.parametrize(
+    ("email_taken", "username_taken", "detail"),
+    [(True, False, "Email already registered"), (False, True, "Username already taken")],
+)
+@pytest.mark.asyncio
+async def test_register_with_taken_value_is_409(monkeypatch, email_taken, username_taken, detail):
+    async def fake_get(db, email):
+        return {"id": uuid4()} if email_taken else None
+
+    async def fake_exists(db, username):
+        return username_taken
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.get", fake_get)
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", fake_exists)
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        response = await _register(NEW_USER)
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == detail
+
+
+@pytest.mark.asyncio
+async def test_register_lost_race_is_409(monkeypatch):
+    async def fake_get(db, email):
+        return None
+
+    async def fake_exists(db, username):
+        return False
+
+    async def lost_race(*a, **k):
+        raise _integrity_error("23505")
+
+    monkeypatch.setattr("app.api.v1.users.user_crud.get", fake_get)
+    monkeypatch.setattr("app.api.v1.users.user_crud.exists", fake_exists)
+    monkeypatch.setattr("app.api.v1.users.user_crud.create", lost_race)
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        response = await _register(NEW_USER)
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 409
+
+
 @pytest.mark.asyncio
 async def test_rate_limit_applies_before_the_password_check(signed_in, monkeypatch):
-    from fastapi import HTTPException
-
     calls = []
 
     def over_limit(key, *, limit):

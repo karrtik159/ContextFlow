@@ -7,6 +7,7 @@ Adapted to match benavlabs/FastAPI-boilerplate for standard User ops.
 import asyncio
 
 from fastapi import APIRouter, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, DBSession
 from app.core.rate_limit import check_rate_limit
@@ -19,6 +20,19 @@ router = APIRouter(tags=["users"])
 # Each attempt verifies a password, so this also bounds guessing with a stolen token.
 PROFILE_UPDATE_RPM = 5
 
+POSTGRES_UNIQUE_VIOLATION = "23505"
+
+
+def _conflict_or_reraise(exc: IntegrityError, detail: str) -> HTTPException:
+    """Turn a lost uniqueness race into a 409; any other constraint error stays an error.
+
+    The pre-checks give specific messages, but only the database constraint is a
+    guarantee. The exception text can carry row values, so it is never surfaced.
+    """
+    if getattr(exc.orig, "sqlstate", None) != POSTGRES_UNIQUE_VIOLATION:
+        raise exc
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
 
 @router.post("/user", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 async def create_user(payload: UserCreate, db: DBSession):
@@ -26,18 +40,23 @@ async def create_user(payload: UserCreate, db: DBSession):
     existing = await user_crud.get(db, email=payload.email)
     if existing:
         raise HTTPException(status_code=409, detail="Email already registered")
+    if await user_crud.exists(db, username=payload.username):
+        raise HTTPException(status_code=409, detail="Username already taken")
 
     internal = UserCreateInternal(
         email=payload.email,
         username=payload.username,
         hashed_password=await asyncio.to_thread(hash_password, payload.password),
     )
-    new_user = await user_crud.create(
-        db,
-        object=internal,
-        schema_to_select=UserRead,
-        return_as_model=True,
-    )
+    try:
+        new_user = await user_crud.create(
+            db,
+            object=internal,
+            schema_to_select=UserRead,
+            return_as_model=True,
+        )
+    except IntegrityError as exc:
+        raise _conflict_or_reraise(exc, "Email or username already registered") from None
     return new_user
 
 
@@ -66,10 +85,17 @@ async def update_users_me(payload: UserUpdate, db: DBSession, current_user: Curr
     if "password" in update_data:
         update_data["hashed_password"] = await asyncio.to_thread(hash_password, update_data.pop("password"))
 
-    return await user_crud.update(
-        db,
-        object=update_data,
-        schema_to_select=UserRead,
-        return_as_model=True,
-        id=user_id,
-    )
+    new_email = update_data.get("email")
+    if new_email and new_email != current_user["email"] and await user_crud.exists(db, email=new_email):
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    try:
+        return await user_crud.update(
+            db,
+            object=update_data,
+            schema_to_select=UserRead,
+            return_as_model=True,
+            id=user_id,
+        )
+    except IntegrityError as exc:
+        raise _conflict_or_reraise(exc, "Email already registered") from None
