@@ -4,16 +4,20 @@ User CRUD endpoints.
 Adapted to match benavlabs/FastAPI-boilerplate for standard User ops.
 """
 
-from uuid import UUID
+import asyncio
 
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.deps import CurrentUser, DBSession
-from app.core.security import hash_password
+from app.core.rate_limit import check_rate_limit
+from app.core.security import hash_password, verify_password
 from app.schemas.user import UserCreate, UserCreateInternal, UserRead, UserUpdate
 from app.services.crud import user_crud
 
 router = APIRouter(tags=["users"])
+
+# Each attempt verifies a password, so this also bounds guessing with a stolen token.
+PROFILE_UPDATE_RPM = 5
 
 
 @router.post("/user", response_model=UserRead, status_code=status.HTTP_201_CREATED)
@@ -26,7 +30,7 @@ async def create_user(payload: UserCreate, db: DBSession):
     internal = UserCreateInternal(
         email=payload.email,
         username=payload.username,
-        hashed_password=hash_password(payload.password),
+        hashed_password=await asyncio.to_thread(hash_password, payload.password),
     )
     new_user = await user_crud.create(
         db,
@@ -43,40 +47,29 @@ async def get_users_me(current_user: CurrentUser):
     return UserRead.model_validate(current_user)
 
 
-@router.get("/user/{user_id}", response_model=UserRead)
-async def get_user(user_id: UUID, db: DBSession):
-    """Retrieve a single user by ID."""
-    user = await user_crud.get(
-        db,
-        schema_to_select=UserRead,
-        return_as_model=True,
-        id=user_id,
+@router.patch("/user/me", response_model=UserRead)
+async def update_users_me(payload: UserUpdate, db: DBSession, current_user: CurrentUser):
+    """Change the authenticated user's email or password.
+
+    `current_password` is required so a stolen token alone cannot take over the User.
+    """
+    user_id = current_user["id"]
+    check_rate_limit(f"user_update:{user_id}", limit=PROFILE_UPDATE_RPM)
+
+    password_ok = await asyncio.to_thread(
+        verify_password, payload.current_password, current_user["hashed_password"]
     )
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    return user
+    if not password_ok:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Current password is incorrect.")
 
-
-@router.patch("/user/{user_id}", response_model=UserRead)
-async def update_user(user_id: UUID, payload: UserUpdate, db: DBSession):
-    """Partially update a user, safely skipping internal fields on the schema."""
-    update_data = payload.model_dump(exclude_unset=True)
-    
-    # Map plain-text password to hashed_password for the ORM
+    update_data = payload.model_dump(exclude_unset=True, exclude={"current_password"})
     if "password" in update_data:
-        update_data["hashed_password"] = hash_password(update_data.pop("password"))
+        update_data["hashed_password"] = await asyncio.to_thread(hash_password, update_data.pop("password"))
 
-    # Protect against raw internal fields if accidentally merged in payload
-    if "id" in update_data:
-        update_data.pop("id")
-        
-    updated = await user_crud.update(
+    return await user_crud.update(
         db,
         object=update_data,
         schema_to_select=UserRead,
         return_as_model=True,
         id=user_id,
     )
-    if not updated:
-        raise HTTPException(status_code=404, detail="User not found")
-    return updated
