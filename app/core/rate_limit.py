@@ -7,14 +7,16 @@ an authenticated user could burn unbounded LLM and embedding spend.
 
 This is a sliding-window limiter held in process memory, keyed by resolved
 tenant scope, applied AFTER authentication (the anonymous 401 happens first;
-what this bounds is authenticated spend). Applied at the two spend-bearing
-write paths: /rag/query and document ingest/replace.
+what this bounds is authenticated spend). Applied at /rag/query, document
+ingest/replace, Message creation, and profile changes (where it also bounds
+password guessing with a stolen token).
 
-IN-PROCESS ON PURPOSE. A single uvicorn process is the only deployment shape
-this repo has (docker compose dev profile); a distributed limiter needs the
-Redis that Phase 6 explicitly does not introduce. If the deployment grows
-replicas, this module is the seam — same `check_rate_limit` call, backed by
-Redis INCR/EXPIRE instead of a dict. The limit is per-process until then.
+IN-PROCESS ON PURPOSE. The active docker compose dev profile runs one uvicorn
+process, so limits are exact there; the Dockerfile's default command runs four
+workers, which makes each limit about four times looser. A distributed limiter
+needs the Redis that Phase 6 explicitly does not introduce. If the deployment
+needs exact limits across processes, this module is the seam — same
+`check_rate_limit` call, backed by Redis INCR/EXPIRE instead of a dict.
 """
 
 from __future__ import annotations

@@ -13,7 +13,7 @@ class MessageCreate(BaseModel):
     """API-facing schema — used for request validation."""
 
     role: Literal["user", "assistant", "system"]
-    content: str = Field(min_length=1)
+    content: str = Field(min_length=1, max_length=32_000)
 
 
 class MessageCreateInternal(MessageCreate):

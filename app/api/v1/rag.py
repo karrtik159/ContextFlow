@@ -13,7 +13,13 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, s
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.api.deps import DBSession, OptionalUser, is_valid_rag_service_request, resolve_rag_user_id
+from app.api.deps import (
+    DBSession,
+    OptionalUser,
+    is_valid_rag_service_request,
+    resolve_owned_session_id,
+    resolve_rag_user_id,
+)
 from app.core.config import settings
 from app.core.metrics import increment
 from app.core.rate_limit import check_rate_limit
@@ -71,20 +77,6 @@ def _memory_worthy(query: str, answer: str) -> bool:
 
 def _answer_hash(answer: str) -> str:
     return hashlib.sha256(answer.encode("utf-8")).hexdigest()
-
-
-async def _resolve_session_id(db: Any, *, session_id: uuid.UUID | None, user_id: str) -> uuid.UUID | None:
-    if session_id is None:
-        return None
-
-    from app.models.chat_session import ChatSession
-
-    session = await db.get(ChatSession, session_id)
-    if session is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
-    if str(session.user_id) != str(user_id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Chat session belongs to another user.")
-    return session.id
 
 
 async def _process_memory_background(
@@ -274,7 +266,7 @@ async def rag_query(
         )
 
     started_at = time.perf_counter()
-    session_id = await _resolve_session_id(db, session_id=request.session_id, user_id=user_id)
+    session_id = await resolve_owned_session_id(db, session_id=request.session_id, user_id=user_id)
     check_rate_limit(f"rag:{user_id}")
     increment("rag.requests")
 
@@ -429,7 +421,7 @@ async def rag_usage(
     if resolved_user_id is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
 
-    resolved_session_id = await _resolve_session_id(db, session_id=session_id, user_id=resolved_user_id)
+    resolved_session_id = await resolve_owned_session_id(db, session_id=session_id, user_id=resolved_user_id)
     summary = await get_usage_summary(user_id=resolved_user_id, session_id=resolved_session_id)
     return UsageSummaryResponse(
         conversation_count=summary.conversation_count,

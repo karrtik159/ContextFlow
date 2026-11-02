@@ -7,11 +7,11 @@ Uses *Internal schemas for FastCRUD create() which requires .model_dump().
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter
 
-from app.api.deps import DBSession
+from app.api.deps import CurrentUser, DBSession, get_user_id_value, resolve_owned_session_id
 from app.core.config import settings
-from app.models.chat_session import ChatSession
+from app.core.rate_limit import check_rate_limit
 from app.schemas.chat_session import SessionCreate, SessionCreateInternal, SessionRead
 from app.schemas.message import MessageCreate, MessageCreateInternal, MessageRead
 from app.services.crud import message_crud, session_crud
@@ -23,11 +23,11 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 
 
 @router.post("/sessions", response_model=SessionRead, status_code=201)
-async def create_session(user_id: UUID, payload: SessionCreate, db: DBSession):
-    """Start a new chat session for a user."""
+async def create_session(payload: SessionCreate, db: DBSession, current_user: CurrentUser):
+    """Start a new chat session owned by the authenticated user."""
     internal = SessionCreateInternal(
         title=payload.title,
-        user_id=user_id,
+        user_id=get_user_id_value(current_user),
     )
     new_session = await session_crud.create(
         db,
@@ -39,8 +39,9 @@ async def create_session(user_id: UUID, payload: SessionCreate, db: DBSession):
 
 
 @router.get("/sessions/{session_id}/messages", response_model=list[MessageRead])
-async def list_messages(session_id: UUID, db: DBSession):
-    """Retrieve all messages in a session."""
+async def list_messages(session_id: UUID, db: DBSession, current_user: CurrentUser):
+    """Retrieve all messages in a session the authenticated user owns."""
+    await resolve_owned_session_id(db, session_id=session_id, user_id=get_user_id_value(current_user))
     result = await message_crud.get_multi(
         db,
         schema_to_select=MessageRead,
@@ -52,19 +53,18 @@ async def list_messages(session_id: UUID, db: DBSession):
 
 
 @router.post("/sessions/{session_id}/messages", response_model=MessageRead, status_code=201)
-async def create_message(session_id: UUID, payload: MessageCreate, db: DBSession):
-    """Add a new message to a session.
+async def create_message(session_id: UUID, payload: MessageCreate, db: DBSession, current_user: CurrentUser):
+    """Add a new message to a session the authenticated user owns.
 
     The message's tenant scope is the SESSION's owner, resolved server-side and
     denormalized onto the row (Phase 9) — never client-supplied. The messages
     retrieval arm filters on `messages.user_id` directly, so a row without it
     would be invisible to its owner and visible to a scan.
     """
-    session = await db.get(ChatSession, session_id)
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found."
-        )
+    user_id = get_user_id_value(current_user)
+    await resolve_owned_session_id(db, session_id=session_id, user_id=user_id)
+    # Ownership comes first so a foreign caller cannot spend the owner's budget.
+    check_rate_limit(f"chat:{user_id}")
 
     embedding = None
     truncated = False
@@ -87,7 +87,7 @@ async def create_message(session_id: UUID, payload: MessageCreate, db: DBSession
         role=payload.role,
         content=payload.content,
         session_id=session_id,
-        user_id=session.user_id,
+        user_id=user_id,
         embedding=embedding,
         embedding_truncated=truncated,
     )

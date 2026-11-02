@@ -9,6 +9,7 @@ All dependencies are designed as reusable `Annotated` type aliases:
 
 import hmac
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
@@ -109,6 +110,25 @@ def get_user_id_value(user: Any) -> str | None:
     else:
         value = getattr(user, "id", None)
     return str(value) if value else None
+
+
+async def resolve_owned_session_id(db: Any, *, session_id: UUID | None, user_id: str) -> UUID | None:
+    """Return `session_id` if `user_id` owns that Chat Session.
+
+    `None` passes through for routes where a session is optional. A missing
+    session is 404 and another User's session is 403.
+    """
+    if session_id is None:
+        return None
+
+    from app.models.chat_session import ChatSession
+
+    session = await db.get(ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    if str(session.user_id) != str(user_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Chat session belongs to another user.")
+    return session.id
 
 
 def resolve_rag_user_id(
