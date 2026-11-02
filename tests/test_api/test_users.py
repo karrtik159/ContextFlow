@@ -28,6 +28,7 @@ def signed_in():
         "username": "owner",
         "email": "owner@example.com",
         "hashed_password": hash_password(CURRENT_PASSWORD),
+        "token_version": 4,
     }
 
     async def _current_user():
@@ -100,6 +101,17 @@ async def test_change_password_stores_only_a_hash(signed_in, captured_update):
     assert "password" not in update
     assert "current_password" not in update
     assert verify_password("a-brand-new-password", update["hashed_password"])
+    assert update["token_version"] == 5
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith('refresh_token=""') and "Max-Age=0" in cookie
+
+
+@pytest.mark.asyncio
+async def test_email_change_revokes_nothing(signed_in, captured_update):
+    response = await _patch_me({"current_password": CURRENT_PASSWORD, "email": "new@example.com"})
+
+    assert "token_version" not in captured_update["object"]
+    assert "set-cookie" not in response.headers
 
 
 @pytest.mark.parametrize("wrong", ["short", "a-long-but-wrong-password"])

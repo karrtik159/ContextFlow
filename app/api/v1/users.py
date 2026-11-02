@@ -6,7 +6,7 @@ Adapted to match benavlabs/FastAPI-boilerplate for standard User ops.
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, DBSession
@@ -67,10 +67,12 @@ async def get_users_me(current_user: CurrentUser):
 
 
 @router.patch("/user/me", response_model=UserRead)
-async def update_users_me(payload: UserUpdate, db: DBSession, current_user: CurrentUser):
+async def update_users_me(payload: UserUpdate, response: Response, db: DBSession, current_user: CurrentUser):
     """Change the authenticated user's email or password.
 
     `current_password` is required so a stolen token alone cannot take over the User.
+    A password change rejects every older token, including this request's, so the
+    client must log in again. An email change revokes nothing.
     """
     user_id = current_user["id"]
     check_rate_limit(f"user_update:{user_id}", limit=PROFILE_UPDATE_RPM)
@@ -82,15 +84,17 @@ async def update_users_me(payload: UserUpdate, db: DBSession, current_user: Curr
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Current password is incorrect.")
 
     update_data = payload.model_dump(exclude_unset=True, exclude={"current_password"})
-    if "password" in update_data:
+    password_changed = "password" in update_data
+    if password_changed:
         update_data["hashed_password"] = await asyncio.to_thread(hash_password, update_data.pop("password"))
+        update_data["token_version"] = current_user["token_version"] + 1
 
     new_email = update_data.get("email")
     if new_email and new_email != current_user["email"] and await user_crud.exists(db, email=new_email):
         raise HTTPException(status_code=409, detail="Email already registered")
 
     try:
-        return await user_crud.update(
+        updated = await user_crud.update(
             db,
             object=update_data,
             schema_to_select=UserRead,
@@ -99,3 +103,8 @@ async def update_users_me(payload: UserUpdate, db: DBSession, current_user: Curr
         )
     except IntegrityError as exc:
         raise _conflict_or_reraise(exc, "Email already registered") from None
+
+    if password_changed:
+        # /logout can't clear this httpOnly cookie once the access token is dead.
+        response.delete_cookie(key="refresh_token", httponly=True, secure=True, samesite="lax")
+    return updated

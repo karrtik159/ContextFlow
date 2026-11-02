@@ -4,9 +4,10 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from jose import jwt
 
 from app.core.db import get_db
-from app.core.security import create_access_token, create_refresh_token, hash_password
+from app.core.security import create_access_token, create_refresh_token, hash_password, token_claims
 from app.main import app
 
 PASSWORD = "correct-horse-battery"
@@ -25,6 +26,7 @@ def user(monkeypatch):
         "email": "owner@example.com",
         "hashed_password": hash_password(PASSWORD),
         "is_active": True,
+        "token_version": 0,
         "created_at": "2026-11-01T00:00:00Z",
         "updated_at": "2026-11-01T00:00:00Z",
     }
@@ -113,6 +115,54 @@ async def test_deactivated_user_cannot_refresh(user):
 async def test_token_for_unknown_user_is_rejected_at_check_and_refresh(user):
     assert (await _me(create_access_token(data={"sub": "nobody"}))).status_code == 401
     assert (await _refresh(create_refresh_token(data={"sub": "nobody"}))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_login_tokens_carry_the_current_version(user):
+    user["token_version"] = 7
+
+    login = await _login()
+
+    assert jwt.get_unverified_claims(login.json()["access_token"])["tv"] == 7
+    assert (await _me(login.json()["access_token"])).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_older_token_version_is_rejected_at_check_and_refresh(user):
+    access = create_access_token(data=token_claims(user))
+    refresh = create_refresh_token(data=token_claims(user))
+
+    user["token_version"] += 1
+
+    assert (await _me(access)).status_code == 401
+    assert (await _refresh(refresh)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_login_straight_after_a_version_bump_works(user):
+    user["token_version"] += 1
+
+    login = await _login()
+
+    assert (await _me(login.json()["access_token"])).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_refresh_keeps_the_current_version(user):
+    user["token_version"] = 3
+
+    refreshed = await _refresh(create_refresh_token(data=token_claims(user)))
+
+    assert jwt.get_unverified_claims(refreshed.json()["access_token"])["tv"] == 3
+
+
+@pytest.mark.asyncio
+async def test_token_without_the_claim_counts_as_version_zero(user):
+    legacy = create_access_token(data={"sub": user["username"]})
+    assert (await _me(legacy)).status_code == 200
+
+    user["token_version"] = 1
+    assert (await _me(legacy)).status_code == 401
 
 
 @pytest.mark.asyncio

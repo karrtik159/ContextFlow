@@ -6,7 +6,8 @@ Features:
   - Access + Refresh token creation with embedded token type
   - Token verification with blacklist checking
   - authenticate_user() supports login by email OR username
-  - Token blacklisting for logout
+  - Token blacklisting for logout, which revokes the one token presented
+  - users.token_version, which revokes all of a User's tokens at once
 """
 
 import base64
@@ -87,7 +88,14 @@ async def load_authorized_user(db: AsyncSession, token_data: TokenData) -> dict[
     user = await user_crud.get(db, username=token_data.username_or_email)
     if not user or not user["is_active"]:
         return None
+    if user["token_version"] != token_data.token_version:
+        return None
     return user
+
+
+def token_claims(user: dict[str, Any]) -> dict[str, Any]:
+    """The identity claims every token carries for `user`."""
+    return {"sub": user["username"], "tv": user["token_version"]}
 
 
 # ── Token Creation ───────────────────────────────────────────
@@ -167,7 +175,7 @@ async def verify_token(
     if username_or_email is None or token_type != expected_token_type:
         return None
 
-    return TokenData(username_or_email=username_or_email)
+    return TokenData(username_or_email=username_or_email, token_version=payload.get("tv", 0))
 
 
 # ── Token Blacklisting ──────────────────────────────────────
