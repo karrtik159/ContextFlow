@@ -43,10 +43,10 @@ async def prefetch_context(
     user: OptionalUser = None,
 ) -> Any:
     """
-    Ultra-low latency semantic search for Voice AI RAG.
+    Semantic search for Voice AI RAG.
 
     This endpoint explicitly bypasses the CrewAI orchestration layer.
-    It takes the STT transcript the exact millisecond the user stops speaking,
+    It takes the STT transcript when the user stops speaking,
     performs a raw pgvector HNSW search, and formats the context for direct
     LLM injection via LiveKit's `on_user_turn_completed`.
     """
