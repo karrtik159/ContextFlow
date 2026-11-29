@@ -92,12 +92,16 @@ async def search_knowledge_base(
     *,
     query: str,
     user_id: str,
+    session_id: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> str:
     try:
+        payload: dict[str, Any] = {"query": query, "user_id": user_id}
+        if session_id:
+            payload["session_id"] = session_id
         response_data = await _post_json(
             path=RAG_QUERY_PATH,
-            payload={"query": query, "user_id": user_id},
+            payload=payload,
             timeout_seconds=30.0,
             client=client,
         )

@@ -5,11 +5,11 @@ All dependencies are designed as reusable `Annotated` type aliases:
     DBSession       → async database session (auto commit/rollback)
     CurrentUser     → authenticated user dict (requires valid JWT)
     OptionalUser    → user dict or None (no auth required)
-    CurrentSuperUser → authenticated admin (requires is_superuser=True)
 """
 
 import hmac
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_db
-from app.services.crud import user_crud
 
 # ── OAuth2 scheme — extracts Bearer token from Authorization header ──
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/login")
@@ -35,27 +34,18 @@ async def get_current_user(
     """
     Verify JWT (access type, not blacklisted), look up the user,
     and return their data as a dict.
-    Raises 401 if the token is invalid, blacklisted, or the user doesn't exist.
+    Raises 401 if the token is invalid, blacklisted, or the User doesn't exist
+    or is deactivated.
     """
-    from app.core.security import TokenType, verify_token
+    from app.core.security import TokenType, load_authorized_user, verify_token
 
     token_data = await verify_token(token, TokenType.ACCESS, db)
-    if token_data is None:
+    user = await load_authorized_user(db, token_data) if token_data else None
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid, expired, or revoked token",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # JWT sub claim stores the username
-    user = await user_crud.get(db, username=token_data.username_or_email)
-    if not user:
-        # Fallback: try by email (in case sub was set to email)
-        user = await user_crud.get(db, email=token_data.username_or_email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
         )
     return user
 
@@ -69,8 +59,11 @@ async def get_optional_user(
     db: DBSession,
 ) -> dict[str, Any] | None:
     """
-    Attempt to extract and validate a Bearer token from the request.
-    Returns user dict if valid, None otherwise. Never raises.
+    ABSENT credentials mean anonymous; PRESENTED-but-invalid credentials are
+    an error (Phase 6). The old behavior — swallowing the 401 and degrading to
+    anonymous — turned an expired token into a silent loss of scope: the
+    caller kept getting 200s while quietly reading an empty corpus, and a
+    stolen-but-revoked token probed endpoints indistinguishably from a guest.
     """
     auth_header = request.headers.get("Authorization")
     if not auth_header:
@@ -78,12 +71,14 @@ async def get_optional_user(
 
     parts = auth_header.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed Authorization header.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
-    try:
-        return await get_current_user(parts[1], db)
-    except HTTPException:
-        return None
+    # get_current_user raises 401 for invalid/expired/revoked — let it.
+    return await get_current_user(parts[1], db)
 
 
 OptionalUser = Annotated[dict[str, Any] | None, Depends(get_optional_user)]
@@ -107,6 +102,25 @@ def get_user_id_value(user: Any) -> str | None:
     return str(value) if value else None
 
 
+async def resolve_owned_session_id(db: Any, *, session_id: UUID | None, user_id: str) -> UUID | None:
+    """Return `session_id` if `user_id` owns that Chat Session.
+
+    `None` passes through for routes where a session is optional. A missing
+    session is 404 and another User's session is 403.
+    """
+    if session_id is None:
+        return None
+
+    from app.models.chat_session import ChatSession
+
+    session = await db.get(ChatSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    if str(session.user_id) != str(user_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Chat session belongs to another user.")
+    return session.id
+
+
 def resolve_rag_user_id(
     *,
     request_user_id: str | None,
@@ -122,6 +136,8 @@ def resolve_rag_user_id(
     supplied_user_id = None if request_user_id in (None, "", "anonymous") else str(request_user_id)
 
     if is_service_request:
+        # Trusted caller: no User is loaded here, so holders of the service token
+        # can still act for a Deactivated User.
         return supplied_user_id or auth_user_id
 
     if auth_user_id:
@@ -138,39 +154,3 @@ def resolve_rag_user_id(
             detail="user_id requires authentication or internal service token",
         )
     return None
-
-
-# ── Superuser Gate ───────────────────────────────────────────────────
-async def get_current_superuser(
-    current_user: CurrentUser,
-) -> dict[str, Any]:
-    """
-    Requires the authenticated user to have is_superuser=True.
-    Raises 403 Forbidden otherwise.
-    """
-    if not current_user.get("is_superuser"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient privileges",
-        )
-    return current_user
-
-
-CurrentSuperUser = Annotated[dict[str, Any], Depends(get_current_superuser)]
-
-
-# ── Rate Limiter (basic in-memory, upgrade to Redis later) ───────────
-async def rate_limiter_dependency(
-    request: Request,
-    db: DBSession,
-    user: OptionalUser = None,
-) -> None:
-    """
-    Placeholder rate limiter dependency.
-
-    TODO: Implement with Redis-backed sliding window counter.
-    Config: settings.DEFAULT_RATE_LIMIT_LIMIT / settings.DEFAULT_RATE_LIMIT_PERIOD
-    """
-    # Will be implemented when Redis rate limiting module is built.
-    # For now, all requests pass through.
-    pass

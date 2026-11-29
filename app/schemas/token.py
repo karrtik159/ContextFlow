@@ -18,6 +18,8 @@ class TokenData(BaseModel):
     """Decoded JWT payload data."""
 
     username_or_email: str
+    # Tokens issued before this claim existed count as version 0.
+    token_version: int = 0
 
 
 class TokenBlacklistCreate(BaseModel):

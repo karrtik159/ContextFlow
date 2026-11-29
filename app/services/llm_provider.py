@@ -16,6 +16,7 @@ from __future__ import annotations
 from crewai import LLM
 
 from app.core.config import settings
+from app.services.usage import record_response_usage, record_usage
 
 
 def get_openai_compatible_kwargs() -> dict:
@@ -183,12 +184,13 @@ async def classify_intent(query: str) -> bool:
     }
 
     if chat_phrase in SIMPLE_PATTERNS:
-        logger.info("Intent [heuristic]: simple chat — '%s'", query[:60])
+        logger.info("Intent decision=chat source=heuristic")
         return False
 
     # ── Layer 2: LLM classification (ambiguous queries) ────
     client = get_async_llm_client()
-    model = _get_model_name()
+    # One-word output; the cheap classifier model if configured (Phase 6).
+    model = settings.CLASSIFIER_MODEL or _get_model_name()
 
     try:
         response = await client.chat.completions.create(
@@ -210,6 +212,12 @@ async def classify_intent(query: str) -> bool:
                 {"role": "user", "content": query},
             ],
         )
+        record_response_usage(
+            operation="intent_classification",
+            provider=settings.LLM_PROVIDER,
+            model=model,
+            response=response,
+        )
         answer = response.choices[0].message.content.strip().upper()
         if answer == "RAG":
             needs_rag = True
@@ -218,12 +226,7 @@ async def classify_intent(query: str) -> bool:
         else:
             logger.warning("Intent classifier returned unexpected output %r, defaulting to RAG", answer)
             needs_rag = True
-        logger.info(
-            "Intent [LLM]: %s — '%s' (raw: %s)",
-            "RAG" if needs_rag else "CHAT",
-            query[:60],
-            answer,
-        )
+        logger.info("Intent decision=%s source=model", "rag" if needs_rag else "chat")
         return needs_rag
     except Exception as exc:
         logger.warning("Intent classification failed (%s), defaulting to RAG", exc)
@@ -270,17 +273,44 @@ async def stream_direct_chat(
 
     messages.append({"role": "user", "content": query})
 
+    request_kwargs = {
+        "model": model,
+        "temperature": 0.7,
+        "stream": True,
+        "max_tokens": settings.LLM_MAX_TOKENS,
+        "messages": messages,
+    }
+    if settings.LLM_PROVIDER in {"openai", "openrouter"}:
+        request_kwargs["stream_options"] = {"include_usage": True}
+
     stream = await client.chat.completions.create(
-        model=model,
-        temperature=0.7,
-        stream=True,
-        messages=messages,
+        **request_kwargs,
     )
 
+    usage_chunk = None
     async for chunk in stream:
+        if getattr(chunk, "usage", None) is not None:
+            usage_chunk = chunk
+        if not chunk.choices:
+            continue
         delta = chunk.choices[0].delta.content
         if delta:
             yield delta
+
+    if usage_chunk is None:
+        record_usage(
+            operation="chat_completion",
+            provider=settings.LLM_PROVIDER,
+            model=model,
+            usage=None,
+        )
+    else:
+        record_response_usage(
+            operation="chat_completion",
+            provider=settings.LLM_PROVIDER,
+            model=model,
+            response=usage_chunk,
+        )
 
 
 async def direct_chat(

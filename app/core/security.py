@@ -6,7 +6,8 @@ Features:
   - Access + Refresh token creation with embedded token type
   - Token verification with blacklist checking
   - authenticate_user() supports login by email OR username
-  - Token blacklisting for logout
+  - Token blacklisting for logout, which revokes the one token presented
+  - users.token_version, which revokes all of a User's tokens at once
 """
 
 import base64
@@ -71,7 +72,30 @@ async def authenticate_user(
     if not verify_password(password, db_user["hashed_password"]):
         return False
 
+    # Checked after the password so the response reveals nothing to a guesser.
+    if not db_user["is_active"]:
+        return False
+
     return db_user
+
+
+async def load_authorized_user(db: AsyncSession, token_data: TokenData) -> dict[str, Any] | None:
+    """Load the User a verified token names, or None if they may not act.
+
+    The single rule for token-based access: `get_current_user` and /refresh both
+    call it, and each raises its own 401.
+    """
+    user = await user_crud.get(db, username=token_data.username_or_email)
+    if not user or not user["is_active"]:
+        return None
+    if user["token_version"] != token_data.token_version:
+        return None
+    return user
+
+
+def token_claims(user: dict[str, Any]) -> dict[str, Any]:
+    """The identity claims every token carries for `user`."""
+    return {"sub": user["username"], "tv": user["token_version"]}
 
 
 # ── Token Creation ───────────────────────────────────────────
@@ -122,11 +146,6 @@ def _decode_jwt(token: str) -> dict | None:
         return None
 
 
-def decode_access_token(token: str) -> dict | None:
-    """Raw JWT decode — no blacklist check. Used by deps.py backwards compat."""
-    return _decode_jwt(token)
-
-
 async def verify_token(
     token: str,
     expected_token_type: TokenType,
@@ -135,15 +154,19 @@ async def verify_token(
     """Verify a JWT token: decode, check blacklist, validate type.
 
     Returns TokenData if valid, None otherwise.
-    """
-    # 1. Check blacklist
-    is_blacklisted = await token_blacklist_crud.exists(db, token=token)
-    if is_blacklisted:
-        return None
 
-    # 2. Decode
+    Decode runs FIRST (Phase 6): a garbage or forged token must be rejected
+    by the signature check alone, not spend a database roundtrip on the
+    blacklist — and must still be rejected when the database is down.
+    """
+    # 1. Decode — no DB cost for junk tokens.
     payload = _decode_jwt(token)
     if payload is None:
+        return None
+
+    # 2. Check blacklist — only tokens we actually signed reach this query.
+    is_blacklisted = await token_blacklist_crud.exists(db, token=token)
+    if is_blacklisted:
         return None
 
     username_or_email: str | None = payload.get("sub")
@@ -152,7 +175,7 @@ async def verify_token(
     if username_or_email is None or token_type != expected_token_type:
         return None
 
-    return TokenData(username_or_email=username_or_email)
+    return TokenData(username_or_email=username_or_email, token_version=payload.get("tv", 0))
 
 
 # ── Token Blacklisting ──────────────────────────────────────

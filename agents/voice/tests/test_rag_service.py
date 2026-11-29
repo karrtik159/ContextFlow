@@ -92,3 +92,22 @@ async def test_search_knowledge_base_returns_backend_answer():
         )
 
     assert result == "The worker calls the RAG endpoint over HTTP."
+
+
+@pytest.mark.asyncio
+async def test_search_knowledge_base_forwards_the_chat_session():
+    payloads: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(request.read().decode("utf-8"))
+        return httpx.Response(200, json={"answer": "Scoped answer"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://testserver") as client:
+        await search_knowledge_base(
+            query="what did we decide?",
+            user_id="user-123",
+            session_id="session-456",
+            client=client,
+        )
+
+    assert payloads == ['{"query":"what did we decide?","user_id":"user-123","session_id":"session-456"}']

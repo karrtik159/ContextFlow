@@ -10,6 +10,8 @@ from app.core.security import (
     authenticate_user,
     create_access_token,
     create_refresh_token,
+    load_authorized_user,
+    token_claims,
     verify_token,
 )
 from app.schemas.token import Token
@@ -40,8 +42,8 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = create_access_token(data={"sub": user["username"]})
-    refresh_token = create_refresh_token(data={"sub": user["username"]})
+    access_token = create_access_token(data=token_claims(user))
+    refresh_token = create_refresh_token(data=token_claims(user))
 
     max_age = settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60
     response.set_cookie(
@@ -67,11 +69,12 @@ async def refresh_access_token(request: Request, db: DBSession):
         )
 
     token_data = await verify_token(refresh_token, TokenType.REFRESH, db)
-    if not token_data:
+    user = await load_authorized_user(db, token_data) if token_data else None
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
         )
 
-    new_access_token = create_access_token(data={"sub": token_data.username_or_email})
+    new_access_token = create_access_token(data=token_claims(user))
     return Token(access_token=new_access_token, token_type="bearer")

@@ -1,7 +1,7 @@
 """
 Router Voice Agent — the first agent a user speaks with.
 
-Low-latency greeting, natural small talk, and intent classification.
+Greeting, natural small talk, and intent classification.
 If the user asks a knowledge-heavy question, hands off to RAGAgent.
 """
 
