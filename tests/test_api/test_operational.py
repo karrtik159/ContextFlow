@@ -9,6 +9,8 @@ production gap.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -149,7 +151,7 @@ def test_schedule_memory_skips_and_counts_trivial(monkeypatch):
     from app.core.metrics import snapshot
 
     tasks = BackgroundTasks()
-    _schedule_memory(tasks, query="thanks", answer="np!", user_id="u")
+    _schedule_memory(tasks, query="thanks", answer="np!", user_id="u", run_id=uuid.uuid4())
 
     assert tasks.tasks == [], "a trivial exchange must not spend 3-6 LLM calls"
     assert snapshot()["counters"]["memory_crew.skipped_trivial"] == 1
