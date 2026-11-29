@@ -22,7 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class AppSettings(BaseSettings):
     APP_NAME: str = "ContextFlow"
     APP_DESCRIPTION: str | None = "Real-time Voice & Deep Memory AI"
-    APP_VERSION: str | None = "0.1.0"
+    APP_VERSION: str | None = "0.2.0"
     LICENSE_NAME: str | None = "MIT"
     CONTACT_NAME: str | None = None
     CONTACT_EMAIL: str | None = None
