@@ -247,7 +247,7 @@ async def rag_query(
     from app.services.corpus import get_corpus_epoch_safe
     from app.services.embeddings import embed_text_async_safe
     from app.services.llm_provider import classify_intent, direct_chat, stream_direct_chat
-    from app.services.query_normalizer import normalize_for_cache_key, normalize_for_retrieval
+    from app.services.query_normalizer import contains_pii, normalize_for_cache_key, normalize_for_retrieval
     from app.services.rag_service import answer_knowledge_query
     from app.services.semantic_cache import get_cached_response, populate_semantic_cache
     from app.services.trace_store import persist_trace
@@ -271,6 +271,8 @@ async def rag_query(
     increment("rag.requests")
 
     cache_key_query = normalize_for_cache_key(request.query)
+    # Masked identifiers collapse into one key: an answer grounded for one email must not serve another.
+    cache_allowed = not contains_pii(request.query)
     retrieval_query = normalize_for_retrieval(request.query)
 
     with collect_model_usage() as usage_events:
@@ -320,7 +322,7 @@ async def rag_query(
 
         corpus_epoch = await get_corpus_epoch_safe(db, user_id)
         query_embedding = await embed_text_async_safe(retrieval_query)
-        if query_embedding:
+        if query_embedding and cache_allowed:
             cached_answer = await get_cached_response(
                 normalized_query=cache_key_query,
                 embedding=query_embedding,
@@ -368,7 +370,7 @@ async def rag_query(
             query_embedding=query_embedding,
         )
         increment(f"rag.routed.{outcome.routed_to}")
-        if outcome.cacheable:
+        if outcome.cacheable and cache_allowed:
             background_tasks.add_task(
                 populate_semantic_cache,
                 normalized_query=cache_key_query,

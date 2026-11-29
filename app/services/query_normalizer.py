@@ -66,6 +66,11 @@ def normalize_for_retrieval(query: str) -> str:
     return re.sub(r"\s+", " ", query.strip())
 
 
+def contains_pii(query: str) -> bool:
+    """True when masking would change the key, so distinct identifiers would collide."""
+    return any(re.search(pattern, query) for pattern in PII_REGEX_PATTERNS.values())
+
+
 def normalize_for_cache_key(query: str) -> str:
     """Reduce a raw query to a stable semantic-cache key.
 

@@ -367,6 +367,40 @@ async def test_rag_query_authenticated_cache_is_user_scoped(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rag_query_with_pii_bypasses_semantic_cache(monkeypatch):
+    """alice@x.com and bob@x.com mask to one key; neither may be served the other's answer."""
+    app.dependency_overrides[get_optional_user] = _auth_user
+
+    class _AnyQueryCrew(_FakeSupportCrew):
+        def crew(self):
+            return type("Runner", (), {"kickoff": lambda self, *, inputs: "Alice's account is active."})()
+
+    monkeypatch.setattr("agents.crews.support_crew.SupportCrew", _AnyQueryCrew)
+    monkeypatch.setattr("app.services.llm_provider.classify_intent", _needs_rag)
+    monkeypatch.setattr("app.services.embeddings.embed_text_async_safe", _an_embedding)
+
+    async def fail_cache(**kwargs):
+        raise AssertionError("a query carrying PII must not read the semantic cache")
+
+    monkeypatch.setattr("app.services.semantic_cache.get_cached_response", fail_cache)
+    _stub_retrieval(monkeypatch)
+    monkeypatch.setattr("app.api.v1.rag._process_memory_background", lambda *args, **kwargs: None)
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/rag/query",
+                json={"query": "What is the account status of alice@example.com?"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["routed_to"] == "crewai"
+
+
+@pytest.mark.asyncio
 async def test_rag_query_degrades_when_embedding_unavailable(monkeypatch):
     """No embedding means the dense arm — the primary one — cannot run.
 

@@ -112,3 +112,10 @@ def test_masking_collides_distinct_queries():
     a = normalize_for_cache_key("is alice@corp.com blocked")
     b = normalize_for_cache_key("is bob@other.org blocked")
     assert a == b == "is [email] blocked"
+
+
+def test_contains_pii_flags_only_queries_masking_would_change():
+    from app.services.query_normalizer import contains_pii
+
+    assert contains_pii("status of alice@example.com")
+    assert not contains_pii("How does the worker reach the backend?")
