@@ -349,7 +349,11 @@ async def _run_multihop(
             result = await retriever.run(query)
             return node, result.final_chunks, result
 
-        results = await asyncio.gather(*[_exec(node) for node in ready])
+        # Retrieval nodes share the request AsyncSession, which forbids concurrent use
+        # (pipeline.py runs its DB arms serially for the same reason); graph expansion does not touch it.
+        graph = asyncio.gather(*[_exec(node) for node in ready if node.tool == "expand_graph"])
+        results = [await _exec(node) for node in ready if node.tool != "expand_graph"]
+        results += await graph
         for node, chunks, child_trace in results:
             _append_stages(trace, child_trace)
             trace.final_chunks = _merge_chunks(trace.final_chunks, chunks)

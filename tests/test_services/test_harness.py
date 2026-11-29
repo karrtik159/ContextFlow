@@ -319,7 +319,7 @@ def test_single_shot_and_retry_never_match_from_query_text():
 # ── Parallel DAG ────────────────────────────────────────────
 
 
-async def test_independent_plan_nodes_retrieve_in_parallel(monkeypatch):
+async def test_plan_retrieve_nodes_never_share_the_session_concurrently(monkeypatch):
     import asyncio
 
     in_flight = 0
@@ -358,7 +358,7 @@ async def test_independent_plan_nodes_retrieve_in_parallel(monkeypatch):
         retrieve_fn=tracked,
     )
     assert outcome.routed_to == "harness"
-    assert max_in_flight == 2
+    assert max_in_flight == 1, "SQLAlchemy AsyncSession forbids concurrent operations"
 
 
 # ── Graph expand records tool stage ─────────────────────────
